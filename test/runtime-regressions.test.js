@@ -132,6 +132,22 @@ test('reasoning stream events count as progress without exposing hidden reasonin
   assert.equal(options.signal, signal);
 });
 
+test('direct and custom chat completions send the same completion token limit', async () => {
+  const source = read('src/llm.js');
+  const requests = [];
+  const context = vm.createContext({ require: () => class {
+    chat = { completions: { create: async request => { requests.push(request); return []; } } };
+  } });
+  vm.runInContext(source.slice(source.indexOf('async function streamOpenAI'), source.indexOf('// Azure AI Foundry Models')), context);
+  for (const baseURL of [undefined, 'https://openrouter.ai/api/v1']) {
+    await context.streamOpenAI({ apiKey: 'test', baseURL, turns: [], maxTokens: 4000 });
+  }
+  for (const request of requests) {
+    assert.equal(request.max_completion_tokens, 4000);
+    assert.equal(Object.hasOwn(request, 'max_tokens'), false);
+  }
+});
+
 for (const channel of ['mic', 'system']) {
   test(`${channel} audio resumes its context, renders through a silent worklet, and releases capture on Stop`, async () => {
     let resumed = 0, closed = 0, stopped = 0, connected = 0, disconnected = 0;
