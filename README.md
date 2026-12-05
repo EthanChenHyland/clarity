@@ -95,6 +95,8 @@ Reopen the tutorial with **Help**. Its footer includes **Quit Clarity** between 
 
 Answer-provider options include OpenAI, Anthropic, Gemini, Azure, Groq, MiniMax, Ollama, and Custom OpenAI-compatible endpoints. Provider credentials, capabilities, model availability, and billing are managed by the provider. A screen-based action needs a model that accepts image input.
 
+For the direct **OpenAI** provider, regular mode uses `gpt-5.6-terra` and Smart uses `gpt-6.2-sol`. Enter an OpenAI API key in Settings → Keys.
+
 For OpenRouter, select **Custom**. The fields default to:
 
 | Field | Default |

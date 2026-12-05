@@ -67,7 +67,7 @@ const DEFAULTS = {
   windowX: null,
   windowY: null,
   models: {
-    openai: { fast: 'gpt-4o-mini', smart: 'gpt-4o' },
+    openai: require('./openai-models'),
     anthropic: { fast: CURRENT_ANTHROPIC_FAST, smart: CURRENT_ANTHROPIC_SMART },
     // Kept in sync with CURRENT_GEMINI_DEFAULT in src/llm.js — gemini-2.0-flash
     // (the previous default here) was retired by Google on 2026-03-03 and 404s
@@ -103,6 +103,9 @@ function deepMerge(base, over) {
 }
 
 function migrateSettings(settings) {
+  const openai = settings.models.openai;
+  if (!openai.fast || openai.fast === 'gpt-4o-mini') openai.fast = DEFAULTS.models.openai.fast;
+  if (!openai.smart || openai.smart === 'gpt-4o') openai.smart = DEFAULTS.models.openai.smart;
   // Populate legacy empty Custom fields without changing configured endpoints.
   if (!settings.baseUrl || !settings.baseUrl.trim()) settings.baseUrl = DEFAULTS.baseUrl;
   if (normalizeBaseUrl(settings.baseUrl) === DEFAULTS.baseUrl) {

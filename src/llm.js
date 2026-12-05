@@ -13,7 +13,7 @@ const CURRENT_GEMINI_DEFAULT = 'gemini-2.5-flash';
 const CURRENT_ANTHROPIC_FAST = 'claude-haiku-4-5-20251001';
 const CURRENT_ANTHROPIC_SMART = 'claude-sonnet-5';
 const DEFAULT_MODELS = {
-  openai: 'gpt-4o-mini',
+  openai: require('./openai-models').fast,
   anthropic: CURRENT_ANTHROPIC_FAST,
   gemini: CURRENT_GEMINI_DEFAULT,
   ollama: 'llama3.2',
@@ -125,7 +125,7 @@ async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUr
       messages.push({ role: t.role, content: t.text });
     }
   });
-  const stream = await client.chat.completions.create({ model, messages, stream: true, max_tokens: maxTokens }, { signal });
+  const stream = await client.chat.completions.create({ model, messages, stream: true, ...(baseURL ? { max_tokens: maxTokens } : { max_completion_tokens: maxTokens }) }, { signal });
   let full = '';
   for await (const part of stream) {
     onProgress();
@@ -319,6 +319,7 @@ function createLLM(settings) {
   if (!model && provider === 'anthropic') {
     model = tier === 'smart' ? CURRENT_ANTHROPIC_SMART : CURRENT_ANTHROPIC_FAST;
   }
+  if (!model && provider === 'openai') model = require('./openai-models')[tier];
   if (!model) model = DEFAULT_MODELS[provider] || '';
   const minimaxRegion = settings.minimaxRegion || 'global_en';
   const endpoint = settings.azureEndpoint || '';
