@@ -3,7 +3,7 @@
 // function is called, so capture itself never becomes an accidental permission
 // prompt path.
 const { desktopCapturer, screen } = require('electron');
-const { screenshotThumbnailSize } = require('./screen-sizing');
+const { screenshotThumbnailSize, encodeScreenshotDataUrl } = require('./screen-sizing');
 
 async function captureScreenshot(preferredDisplayId = null) {
   const displays = screen.getAllDisplays();
@@ -18,7 +18,9 @@ async function captureScreenshot(preferredDisplayId = null) {
   const src = sources.find((s) => String(s.display_id) === String(target.id)) || sources[0];
   const img = src.thumbnail;
   if (!img || img.isEmpty()) return null;
-  return img.toDataURL(); // data:image/png;base64,...
+  // JPEG (data:image/jpeg;base64,...) is several times smaller than PNG for
+  // real screens, so the upload that gates the first model token is shorter.
+  return encodeScreenshotDataUrl(img);
 }
 
 module.exports = { captureScreenshot };
