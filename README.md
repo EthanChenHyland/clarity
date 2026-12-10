@@ -8,16 +8,16 @@ Clarity is an open-source desktop AI overlay for macOS and Windows with screen a
 
 ## Release status
 
-**v0.2.19 improves streaming transcription and Live Answer timing.** Deepgram Nova-3 now uses vocabulary hints from the résumé and job description, finalized fragments survive unexpected reconnects, OpenAI Realtime interim deltas are assembled into complete text, and incomplete behavioral questions wait for the interviewer to finish.
+**v0.2.20 fixes math rendering and long answers.** LaTeX written as `\(...\)`, `\[...\]`, `$...$`, or `$$...$$` now renders anywhere in a response, including OpenAI-style display math in the middle of a paragraph. Answers that hit a model's output limit now say so instead of stopping silently, output limits are higher across providers (8,192 tokens for regular answers and 16,384 for Smart and coding), and a provider that rejects the requested limit is retried once at the limit it accepts. Ask follow-ups now remember the last few exchanges, Clear history stops a running answer and resets the conversation, screenshots upload as smaller JPEGs, and streaming responses re-render only the part that changed. OpenRouter is now its own provider: an existing Custom configuration that points at OpenRouter moves to it on first launch with its key and models. Window placement recovers after a monitor disconnects, and Whisper model selection survives overlapping refreshes.
 
-The v0.2.19 release provides downloads for both macOS architectures and Windows. Mac builds are **ad-hoc signed and not Apple Developer ID-signed or notarized**; future tagged releases also publish the macOS builds when Apple signing credentials are unavailable.
+The v0.2.20 release provides downloads for both macOS architectures and Windows. Mac builds are **ad-hoc signed and not Apple Developer ID-signed or notarized**; future tagged releases also publish the macOS builds when Apple signing credentials are unavailable.
 
 | Platform | Download |
 |---|---|
-| Apple silicon (M-series) | [Clarity-0.2.19-mac-arm64.zip](https://github.com/EthanChenHyland/clarity/releases/download/v0.2.19/Clarity-0.2.19-mac-arm64.zip) |
-| Intel Mac | [Clarity-0.2.19-mac-x64.zip](https://github.com/EthanChenHyland/clarity/releases/download/v0.2.19/Clarity-0.2.19-mac-x64.zip) |
-| Windows 10/11 x64 | [Clarity-0.2.19-win-x64.exe](https://github.com/EthanChenHyland/clarity/releases/download/v0.2.19/Clarity-0.2.19-win-x64.exe) |
-| Windows 7/8/8.1 x64 compatibility build | [Clarity-0.2.19-win7-x64.exe](https://github.com/EthanChenHyland/clarity/releases/download/v0.2.19/Clarity-0.2.19-win7-x64.exe) |
+| Apple silicon (M-series) | [Clarity-0.2.20-mac-arm64.zip](https://github.com/EthanChenHyland/clarity/releases/download/v0.2.20/Clarity-0.2.20-mac-arm64.zip) |
+| Intel Mac | [Clarity-0.2.20-mac-x64.zip](https://github.com/EthanChenHyland/clarity/releases/download/v0.2.20/Clarity-0.2.20-mac-x64.zip) |
+| Windows 10/11 x64 | [Clarity-0.2.20-win-x64.exe](https://github.com/EthanChenHyland/clarity/releases/download/v0.2.20/Clarity-0.2.20-win-x64.exe) |
+| Windows 7/8/8.1 x64 compatibility build | [Clarity-0.2.20-win7-x64.exe](https://github.com/EthanChenHyland/clarity/releases/download/v0.2.20/Clarity-0.2.20-win7-x64.exe) |
 
 On macOS, unzip the matching build and move `Clarity.app` to Applications. Because these builds are **not Developer ID-signed or notarized**, Gatekeeper may block launch; only approve the app in **System Settings → Privacy & Security → Open Anyway** if you trust the download. On Windows, run the x64 NSIS installer; the current Windows installer is **not Authenticode-signed**, so Microsoft Defender SmartScreen may warn before first launch. GitHub provides an SHA-256 digest for each uploaded release asset.
 
@@ -62,7 +62,7 @@ npm run dist:mac -- --arm64 --x64
 npm run dist:win
 ```
 
-The source and current release target are **v0.2.19**. Apple silicon build output is `dist/mac-arm64/Clarity.app` and `dist/Clarity-0.2.19-mac-arm64.zip`; Intel output is `dist/mac/Clarity.app` and `dist/Clarity-0.2.19-mac-x64.zip`; Windows output is `dist/Clarity-0.2.19-win-x64.exe`; the legacy Windows compatibility output is `dist-win7/Clarity-0.2.19-win7-x64.exe`. For macOS permission testing, copy the local app to `/Applications` and launch it from Finder. On Windows, install with the NSIS package so the packaged executable and bundled runtime are tested together.
+The source and current release target are **v0.2.20**. Apple silicon build output is `dist/mac-arm64/Clarity.app` and `dist/Clarity-0.2.20-mac-arm64.zip`; Intel output is `dist/mac/Clarity.app` and `dist/Clarity-0.2.20-mac-x64.zip`; Windows output is `dist/Clarity-0.2.20-win-x64.exe`; the legacy Windows compatibility output is `dist-win7/Clarity-0.2.20-win7-x64.exe`. For macOS permission testing, copy the local app to `/Applications` and launch it from Finder. On Windows, install with the NSIS package so the packaged executable and bundled runtime are tested together.
 
 ### Performance notes
 
