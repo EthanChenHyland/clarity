@@ -93,11 +93,11 @@ Reopen the tutorial with **Help**. Its footer includes **Quit Clarity** between 
 
 ## Providers and defaults
 
-Answer-provider options include OpenAI, Anthropic, Gemini, Azure, Groq, MiniMax, Ollama, and Custom OpenAI-compatible endpoints. Provider credentials, capabilities, model availability, and billing are managed by the provider. A screen-based action needs a model that accepts image input.
+Answer-provider options include OpenAI, OpenRouter, Anthropic, Gemini, Azure, Groq, MiniMax, Ollama, and Custom OpenAI-compatible endpoints. Provider credentials, capabilities, model availability, and billing are managed by the provider. A screen-based action needs a model that accepts image input.
 
-For the direct **OpenAI** provider, regular mode uses `gpt-5.6-terra` and Smart uses `gpt-6.2-sol`. Enter an OpenAI API key in Settings → Keys.
+For the direct **OpenAI** provider, regular mode uses `gpt-5.6-terra` and Smart uses `gpt-6.2-sol`. Enter an OpenAI API key in Settings → Keys. Interview Prep offers an optional low reasoning effort setting for automatic OpenAI live answers. It defaults off.
 
-For OpenRouter, select **Custom**. The fields default to:
+For OpenRouter, select **OpenRouter** and enter your key. Clarity uses the following endpoint and model defaults.
 
 | Field | Default |
 |---|---|
@@ -105,7 +105,7 @@ For OpenRouter, select **Custom**. The fields default to:
 | Fast model | `deepseek/deepseek-v4.1-flash:nitro` |
 | Smart model | `openai/gpt-6-sol` |
 
-Enter your own OpenRouter API key. These are configured defaults, not a guarantee that either model is available to your account or supports screenshots. Replace them with supported model IDs as needed. Existing nonempty custom settings are preserved.
+Enter your own OpenRouter API key. These are configured defaults, not a guarantee that either model is available to your account or supports screenshots. Replace them with supported model IDs as needed. Existing Custom configurations for the OpenRouter endpoint migrate with their key and model IDs. Custom remains available for other compatible endpoints.
 
 **Answer models and transcription are separate.** OpenRouter/Custom credentials do not configure speech-to-text. Audio options are Local whisper.cpp, Deepgram, OpenAI, Gemini, or Auto selection among configured speech providers. Local mode does not silently fall back to cloud transcription.
 

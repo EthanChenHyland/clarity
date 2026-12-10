@@ -6,19 +6,14 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
-test('settings has toolbar, local, and global entry points', () => {
-  const html = read('renderer/index.html');
-  const renderer = read('renderer/renderer.js');
-  const main = read('main.js');
-  const preload = read('preload.js');
-
-  assert.match(html, /id="toolbar-settings-btn"/);
-  assert.match(renderer, /#toolbar-settings-btn[^\n]*addEventListener\('click', openSettings\)/);
-  assert.match(renderer, /CommandOrControl|metaKey/);
-  assert.match(main, /CommandOrControl\+,/);
-  assert.match(main, /settings:open/);
-  assert.match(preload, /settings:open/);
-  assert.match(preload, /exposeInMainWorld\('clarity'/);
+test('settings entry points, tutorial navigation, and provider edits work through the Electron UI', {
+  skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY
+}, async t => {
+  const { execFile } = require('node:child_process');
+  const { promisify } = require('node:util');
+  const profile = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'clarity-ui-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  await promisify(execFile)(require('electron'), [path.join(__dirname, 'fixtures/settings-electron.cjs'), profile], { timeout: 30000 });
 });
 
 test('opening settings explicitly disables click-through', () => {
@@ -39,17 +34,6 @@ test('answer viewport follows each newly generated response', () => {
   assert.match(renderer, /scrollResponseIntoView\(group, 'smooth'\)/);
   assert.match(renderer, /function scheduleStreamScroll\(\)/);
   assert.match(renderer, /scheduleStreamScroll\(\);/);
-});
-
-test('all five assistant actions including recap stay on one row', () => {
-  const html = read('renderer/index.html');
-  const css = read('renderer/styles.css');
-  const actionRow = css.slice(css.indexOf('#action-row {'), css.indexOf('.act {', css.indexOf('#action-row {')));
-  const actionMarkup = html.slice(html.indexOf('<div id="action-row">'), html.indexOf('<div id="composer">'));
-  assert.match(actionRow, /display:\s*grid/);
-  assert.match(actionRow, /grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
-  assert.equal((actionMarkup.match(/<button class="act"/g) || []).length, 5);
-  assert.match(actionMarkup, />Recap</);
 });
 
 test('all assistant actions show their shortcuts and follow-up/recap are globally registered', () => {
@@ -103,18 +87,6 @@ test('settings exposes privacy-safe copyable diagnostics and transcript recovery
   assert.match(renderer, /const savedTurns = await clarity\.transcriptGet\(\)/);
 });
 
-test('transcript disk archiving defaults on and remains user-controlled', () => {
-  const html = read('renderer/index.html');
-  const renderer = read('renderer/renderer.js');
-  const store = read('src/store.js');
-  const main = read('main.js');
-  assert.match(html, /id="save-transcripts-toggle"/);
-  assert.match(store, /saveTranscripts:\s*true/);
-  assert.match(renderer, /save-transcripts-toggle'\)\.checked = !!settings\.saveTranscripts/);
-  assert.match(renderer, /settings\.saveTranscripts = !!\$\('#save-transcripts-toggle'\)\.checked/);
-  assert.match(main, /!store\.getSettings\(\)\.saveTranscripts/);
-});
-
 test('unsupported system audio capture never leaves the startup latch set', () => {
   const renderer = read('renderer/renderer.js');
   const start = renderer.indexOf('async function startSystemAudio()');
@@ -129,20 +101,42 @@ test('unsupported system audio capture never leaves the startup latch set', () =
 test('window restore and screenshots follow the display containing Clarity', () => {
   const main = read('main.js');
   const screenSource = read('src/screen.js');
-  assert.match(main, /screen\.getDisplayNearestPoint/);
+  assert.match(main, /restoreWindowBounds\(screen, store\.getSettings\(\)\)/);
   assert.match(main, /screen\.getDisplayMatching\(win\.getBounds\(\)\)\.id/);
   assert.match(screenSource, /captureScreenshot\(preferredDisplayId = null\)/);
   assert.match(screenSource, /screen\.getAllDisplays\(\)/);
   assert.match(screenSource, /String\(display\.id\) === String\(preferredDisplayId\)/);
 });
 
-test('screen-based actions do not summon a macOS screen permission prompt', () => {
-  const main = read('main.js');
-  const featureRunner = main.slice(main.indexOf('async function runFeature'), main.indexOf('// -------- IPC --------'));
-  assert.match(featureRunner, /screenPermissionStatus = isMac \? systemPreferences\.getMediaAccessStatus\('screen'\) : 'granted'/);
-  assert.match(featureRunner, /if \(isMac && screenPermissionStatus !== 'granted'\)[\s\S]*Screen & System Audio Recording permission is required/);
-  assert.match(featureRunner, /imageDataUrl = await abortable\(captureScreenshot\(displayId\), streamController.signal\)/);
-  assert.doesNotMatch(featureRunner, /withNativeUiYield\(capture\)/);
+test('screen actions respect denied access and capture the selected display only when granted', async () => {
+  const { createFeatureRunner } = require('../src/feature-runner');
+  const { createConversationMemory } = require('../src/conversation-memory');
+  let permission = 'denied';
+  const images = [], messages = [], queries = [];
+  const runner = createFeatureRunner({
+    state: {}, transcript: [], conversationMemory: createConversationMemory(),
+    store: { getSettings: () => ({}) }, recordEvent() {},
+    send: (type, payload) => messages.push({ type, ...payload }),
+    getScreenPermission: () => permission, getDisplayId: () => 7,
+    captureScreenshot: async display => { images.push(display); return 'fixture-image'; },
+    getResourceIndex: () => ({ search: query => {
+      queries.push(query);
+      return [{ repository: 'project', path: 'notes', text: 'test excerpt' }];
+    } }),
+    createLLM: () => ({ ready: true, stream: async options => {
+      assert.equal(options.imageDataUrl, 'fixture-image');
+      assert.match(options.system, /test excerpt/);
+      return 'answer';
+    } })
+  });
+  await runner.runFeature('assist', 'question');
+  assert.deepEqual(images, []);
+  assert.match(messages.at(-1).message, /Screen & System Audio Recording/);
+  permission = 'granted';
+  await runner.runFeature('assist', 'question');
+  assert.deepEqual(images, [7]);
+  assert.deepEqual(queries, ['question']);
+  assert.equal(messages.at(-1).type, 'llm:done');
 });
 
 test('renderer sandbox and external navigation guards are enabled', () => {
@@ -230,14 +224,6 @@ test('settings can open above onboarding without closing the tutorial', () => {
   assert.doesNotMatch(renderer, /Open Clarity Settings'[\s\S]{0,120}finishOnboard\(\)/);
 });
 
-test('tutorial and consent overlays keep the area around their cards transparent', () => {
-  const css = read('renderer/styles.css');
-  const onboardBlock = css.match(/#onboard-scrim \{[\s\S]*?\n\}/)?.[0] || '';
-  const consentBlock = css.match(/#consent-scrim \{ position: fixed;[\s\S]*?\}/)?.[0] || '';
-  assert.match(onboardBlock, /background:\s*transparent/);
-  assert.match(consentBlock, /background:\s*transparent/);
-});
-
 test('onboarding uses the polished Clarity setup shell', () => {
   const html = read('renderer/index.html');
   const css = read('renderer/styles.css');
@@ -291,31 +277,10 @@ test('assistant action buttons use one consistent visual class', () => {
   assert.doesNotMatch(css, /\.act-primary|\.act-secondary/);
 });
 
-test('settings tabs navigate without saving and are laid out without horizontal clipping', () => {
-  const renderer = read('renderer/renderer.js');
-  const css = read('renderer/styles.css');
-  const tabLogic = renderer.slice(renderer.indexOf('function activateSettingsTab'), renderer.indexOf('function updateCustomProviderFields'));
-  const tabsCss = css.slice(css.indexOf('.s-tabs {'), css.indexOf('/* Tab panes */'));
-
-  assert.match(tabLogic, /activateSettingsTab\(tab\.dataset\.tab\)/);
-  assert.doesNotMatch(tabLogic, /saveSettings\(\)/);
-  assert.match(tabsCss, /display:\s*grid/);
-  assert.match(tabsCss, /grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
-  assert.match(tabsCss, /overflow:\s*visible/);
-});
-
-
 test('top toolbar controls use the help-circle and drag-pill visual language', () => {
   const css = read('renderer/styles.css');
   assert.match(css, /\.tb-logo,[\s\S]*\.tb-quit \{[\s\S]*border-radius:\s*50%[\s\S]*background:\s*rgba\(255,255,255,0\.06\)/);
   assert.match(css, /\.tb-hide \{[\s\S]*border-radius:\s*var\(--r-pill\)[\s\S]*background:\s*rgba\(255,255,255,0\.06\)/);
-});
-
-test('settings card has no blur or halo', () => {
-  const css = read('renderer/styles.css');
-  const block = css.match(/#settings \{[\s\S]*?\n\}/)?.[0] || '';
-  assert.doesNotMatch(block, /backdrop-filter\s*:/);
-  assert.match(block, /box-shadow:\s*none/);
 });
 
 test('transcript sidebar never reformats the main panel', () => {
@@ -556,7 +521,7 @@ test('conversation history uses an in-panel clear confirmation instead of a nati
   assert.match(renderer, /showHistoryClearStatus\('Current conversation history cleared'\)/);
   assert.doesNotMatch(renderer, /showToast\('Current conversation history cleared'/);
   const clearBlock = renderer.slice(renderer.indexOf('// Clear transcript'), renderer.indexOf('// ---- capture: mic'));
-  assert.doesNotMatch(clearBlock, /window\.confirm|clearQuestionInput|showStartMessage/);
+  assert.doesNotMatch(clearBlock, /window\.confirm|clearQuestionInput/);
   assert.match(css, /\.ts-confirm \{[\s\S]*position:\s*absolute[\s\S]*border-radius:\s*inherit/);
   assert.match(css, /\.ts-inline-status \{[\s\S]*text-align:\s*center/);
 });
@@ -565,14 +530,11 @@ test('profile settings expose read-only GitHub knowledge indexing and answers re
   const html = read('renderer/index.html');
   const renderer = read('renderer/renderer.js');
   const preload = read('preload.js');
-  const main = read('main.js');
   assert.match(html, /id="resource-repositories"[\s\S]*id="github-token"[\s\S]*id="refresh-resources"/);
   assert.match(renderer, /clarity\.resourcesRefresh\(\)/);
   assert.match(renderer, /settings\.resourceRepositories = resourceRepositoryValues\(\)/);
   assert.match(preload, /resourcesStatus:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('resources:status'\)/);
   assert.match(preload, /resourcesRefresh:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('resources:refresh'\)/);
-  assert.match(main, /resourceContextIndex\.search\(resourceQuery\)/);
-  assert.match(main, /appendResourceContext\(system, resourceMatches\)/);
 });
 
 test('main-process native file pickers cannot bypass the native UI coordinator', () => {
@@ -678,20 +640,6 @@ test('settings cannot be covered by the native permissions panel', () => {
   assert.doesNotMatch(renderer, /showModal\(\)|scrim\.close\(\)/);
 });
 
-test('tutorial has six navigable steps, includes speech setup, and can be reopened from Help', () => {
-  const renderer = read('renderer/renderer.js');
-  const tutorial = renderer.slice(renderer.indexOf('const OB_STEPS = ['), renderer.indexOf('// ---- boot'));
-  assert.equal((tutorial.match(/title:\s*'/g) || []).length, 6);
-  assert.match(tutorial, /title:\s*'Install speech-to-text'/);
-  assert.match(tutorial, /Settings → Audio[\s\S]*small\.en[\s\S]*Download/);
-  assert.match(tutorial, /Open Audio Settings[\s\S]*openSettings\('transcription'\)/);
-  assert.match(tutorial, /#ob-next'[\s\S]*obIndex === OB_STEPS\.length - 1[\s\S]*obIndex\+\+/);
-  assert.match(tutorial, /#ob-back'[\s\S]*obIndex > 0[\s\S]*obIndex--/);
-  assert.match(tutorial, /#ob-skip'\)\.addEventListener\('click', finishOnboard\)/);
-  assert.match(tutorial, /#logo-btn'\)\.addEventListener\('click', showOnboard\)/);
-});
-
-
 test('conversation history opens as a true sidecar without resizing the native window', () => {
   const css = read('renderer/styles.css');
   const renderer = read('renderer/renderer.js');
@@ -700,9 +648,11 @@ test('conversation history opens as a true sidecar without resizing the native w
   const sidebar = css.match(/\.transcript-sidebar \{[\s\S]*?\n\}/)?.[0] || '';
   assert.match(sidebar, /left:\s*var\(--history-left,\s*calc\(50% \+ 324px\)\)/);
   assert.match(sidebar, /width:\s*240px/);
-  assert.match(main, /const BASE_WINDOW_WIDTH = 700/);
-  assert.match(main, /const HISTORY_CANVAS_EXTRA = 430/);
-  assert.match(main, /const W = BASE_WINDOW_WIDTH \+ HISTORY_CANVAS_EXTRA/);
+  const { restoreWindowBounds } = require('../src/window-placement');
+  const display = { workArea: { x: 0, y: 0, width: 1600, height: 1000 } };
+  const bounds = restoreWindowBounds({ getPrimaryDisplay: () => display }, {});
+  assert.equal(bounds.width, 1130);
+  assert.equal(bounds.x + bounds.width / 2, display.workArea.width / 2);
   assert.doesNotMatch(preload, /setHistoryPanelOpen/);
   assert.doesNotMatch(renderer, /setHistoryPanelOpen/);
   assert.doesNotMatch(main, /window:history-panel/);

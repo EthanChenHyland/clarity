@@ -5,6 +5,8 @@ const { app } = require('electron');
 const { normalizeBaseUrl } = require('./openai-compatible');
 const { DEFAULT_MODEL_ID } = require('./whisper-model-catalog');
 
+const openRouter = require('./openrouter');
+
 const USER_DATA_DIR = app.getPath('userData');
 const FILE = path.join(USER_DATA_DIR, 'clarity-data.json');
 
@@ -40,10 +42,11 @@ const DEFAULTS = {
   // same answerThis flow used by manual interview answers. Users can turn this
   // off in Interview Prep; every automatic answer consumes an LLM request.
   liveAnswerSuggestions: true,
+  liveLowReasoning: false,
   liveAnswerDelayMs: 700,
-  baseUrl: 'https://openrouter.ai/api/v1',
+  baseUrl: openRouter.baseURL,
   minimaxRegion: 'global_en',
-  apiKeys: { openai: '', anthropic: '', gemini: '', deepgram: '', custom: '', ollama: '', groq: '', minimax: '' , azure: '' },
+  apiKeys: { openai: '', anthropic: '', gemini: '', deepgram: '', custom: '', openrouter: '', ollama: '', groq: '', minimax: '' , azure: '' },
   azureEndpoint: '',
   // Tab 2: Profile
   resumeText: '',
@@ -74,7 +77,8 @@ const DEFAULTS = {
     // on every request. gemini-2.5-flash is current and free-tier available.
     gemini: { fast: 'gemini-2.5-flash', smart: 'gemini-2.5-flash' },
     // OpenRouter defaults: DeepSeek V4.1 Flash routed for throughput, Sol for Smart.
-    custom: { fast: 'deepseek/deepseek-v4.1-flash:nitro', smart: 'openai/gpt-6-sol' },
+    custom: openRouter.models,
+    openrouter: openRouter.models,
     ollama: { fast: 'llama3.2', smart: 'llama3.3' },
     groq: { fast: 'llama-3.1-8b-instant', smart: 'llama-3.3-70b-versatile' },
     minimax: { fast: 'MiniMax-M2.7', smart: 'MiniMax-M3' },
@@ -137,7 +141,25 @@ function readStoredSettings() {
 
 function load() {
   if (data) return data;
-  data = migrateSettings(deepMerge(DEFAULTS, readStoredSettings()));
+  const saved = readStoredSettings();
+  const merged = deepMerge(DEFAULTS, saved);
+  // The presence of the built-in provider distinguishes new settings files.
+  // Migrate before legacy Custom model aliases are normalized to preserve the user's IDs.
+  const migrateRouter = saved.provider === 'custom' && !saved.models?.openrouter &&
+    !saved.apiKeys?.openrouter && normalizeBaseUrl(merged.baseUrl) === openRouter.baseURL;
+  if (migrateRouter) {
+    merged.provider = 'openrouter';
+    merged.apiKeys = { ...merged.apiKeys, openrouter: merged.apiKeys.custom };
+    merged.models = { ...merged.models, openrouter: { ...merged.models.custom } };
+  }
+  const next = migrateSettings(merged);
+  if (migrateRouter) {
+    // Reading settings must never fail. If the folder is full or read-only, keep the
+    // migrated settings in memory; the next successful save persists them, and an
+    // unsaved migration simply runs again on the next launch.
+    try { save(next); } catch (error) { console.warn(error.message); }
+  }
+  data = next;
   return data;
 }
 

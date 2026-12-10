@@ -408,3 +408,157 @@ test('renderer hangs fail open and shutdown has a forced-exit fallback', () => {
   timers[0].callback();
   assert.ok(events.some(event => event[0] === 'exit' && event[1] === 0));
 });
+
+test('switching providers preserves model drafts even when a repository refresh finishes mid-edit', async () => {
+  const source = read('renderer/renderer.js');
+  const persisted = {
+    provider: 'openai',
+    models: { openai: { fast: 'original', smart: 'original-smart' }, custom: { fast: '', smart: '' } }
+  };
+  const settings = structuredClone(persisted);
+  const fields = new Map();
+  function field(id) {
+    if (!fields.has(id)) fields.set(id, {
+      value: '', classList: { toggle() {} },
+      addEventListener(event, callback) { this[event] = callback; }
+    });
+    return fields.get(id);
+  }
+  const providers = ['openai', 'custom'].map(provider => Object.assign(field(provider), { dataset: { provider } }));
+  const saving = deferred();
+  const context = vm.createContext({
+    settings, $: field, document: { querySelectorAll: () => providers },
+    clarity: { settingsSet: () => saving.promise, resourcesRefresh: async () => ({}) },
+    resourceRepositoryValues: () => [], renderResourceStatus() {}, updateSmartTooltip() {},
+    updateCustomProviderFields() {}, statusText: () => ''
+  });
+  const load = (start, end) => vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start))), context);
+  load('  function rememberModelFields()', '  function fillSettings()');
+  load("  $('#refresh-resources').addEventListener", "  clarity.on('resources:status'");
+  load("  document.querySelectorAll('#provider-seg button').forEach((b) => b.addEventListener", "  document.querySelectorAll('#minimax-region-seg button').forEach");
+  context.fillModelFields();
+  field('#model-fast').value = 'edited-fast';
+  field('#model-smart').value = 'edited-smart';
+  const refreshing = field('#refresh-resources').click();
+  providers[1].click();
+  field('#model-fast').value = 'custom-fast';
+  saving.resolve(persisted);
+  await refreshing;
+  assert.equal(context.settings.provider, 'custom');
+  providers[0].click();
+  assert.equal(field('#model-fast').value, 'edited-fast');
+  assert.equal(field('#model-smart').value, 'edited-smart');
+  providers[1].click();
+  assert.equal(field('#model-fast').value, 'custom-fast');
+});
+
+test('a late Whisper catalog reply preserves the newer catalog and current model selection', async () => {
+  const source = read('renderer/renderer.js');
+  const first = deferred();
+  const second = deferred();
+  const replies = [first, second];
+  const select = { value: 'small.en', appendChild() {} };
+  const badge = { classList: { toggle() {} } };
+  const fields = { '#whisper-model': select, '#whisper-runtime-status': badge, '#whisper-catalog-status': {} };
+  const context = vm.createContext({
+    whisperRefreshId: 0, whisperOverview: null, settings: { localWhisper: {} },
+    $: selector => fields[selector], document: { createElement: () => ({}) },
+    clarity: { whisperModels: () => replies.shift().promise },
+    formatBytes: String, renderWhisperModelState() {}
+  });
+  const start = source.indexOf('  async function refreshWhisperModels()');
+  vm.runInContext(source.slice(start, source.indexOf("  $('#whisper-model').addEventListener", start)), context);
+  const older = context.refreshWhisperModels();
+  const newer = context.refreshWhisperModels();
+  select.value = 'base.en';
+  const models = ['small.en', 'base.en'].map(id => ({ id }));
+  second.resolve({ runtime: { available: true, version: 'latest' }, models });
+  await newer;
+  first.resolve({ runtime: { available: false, message: 'stale' }, models: [] });
+  await older;
+  assert.equal(select.value, 'base.en');
+  assert.equal(context.settings.localWhisper.modelId, 'base.en');
+  assert.equal(context.whisperOverview.runtime.version, 'latest');
+  assert.match(badge.textContent, /latest/);
+});
+
+test('clearing conversation history also clears the answer thread and stops a streaming answer first', async () => {
+  const source = read('renderer/renderer.js');
+  const classList = () => {
+    const names = new Set();
+    return { add: (...n) => n.forEach(x => names.add(x)), remove: (...n) => n.forEach(x => names.delete(x)), contains: n => names.has(n), toggle() {} };
+  };
+  const element = (className = '') => {
+    const node = {
+      className, children: [], listeners: {}, classList: classList(), textContent: '', disabled: false,
+      addEventListener(event, callback) { this.listeners[event] = callback; },
+      appendChild(child) { this.children.push(child); },
+      focus() {}
+    };
+    Object.defineProperty(node, 'innerHTML', { get: () => '', set(value) { if (value === '') node.children = []; } });
+    return node;
+  };
+  const messages = element();
+  messages.children.push(element('response-group'), element('response-group'));
+  const byId = {};
+  const calls = [];
+  const context = vm.createContext({
+    messages, busy: true, responseCount: 20, aiEl: element('ai-text'), caretEl: null,
+    activeResponseGroup: element('response-group'), streamScrollFrame: null, interimEl: null,
+    clearTimeout, setTimeout, cancelAnimationFrame() {}, requestAnimationFrame() {},
+    clearTranscriptSidebar: () => calls.push('sidebar'),
+    clarity: {
+      stopResponse: () => calls.push('stop'),
+      clearTranscript: async () => { calls.push('clear'); return { ok: true }; }
+    },
+    document: {
+      getElementById: id => (byId[id] ||= element()),
+      createElement: () => element(),
+      addEventListener() {}
+    }
+  });
+  const load = (start, end) => {
+    const from = source.indexOf(start);
+    vm.runInContext(source.slice(from, source.indexOf(end, from)), context);
+  };
+  load('  let markdownTimer = null;', '  function addUserBubble(');
+  load('  // Clear transcript', '  // ---- capture: mic');
+  load('  function showStartMessage()', '  // ---- global keys');
+
+  await byId['history-clear-confirm-btn'].listeners.click();
+
+  assert.deepEqual(calls, ['stop', 'clear', 'sidebar']);
+  assert.equal(messages.children.length, 1);
+  assert.equal(messages.children[0].className, 'start-message');
+  assert.ok(messages.classList.contains('start-state'));
+  assert.equal(context.responseCount, 0);
+  assert.equal(context.aiEl, null);
+  assert.equal(byId['history-clear-status'].textContent, 'Current conversation history cleared');
+
+  // Idle clear does not send a stray stop.
+  calls.length = 0;
+  context.busy = false;
+  await byId['history-clear-confirm-btn'].listeners.click();
+  assert.deepEqual(calls, ['clear', 'sidebar']);
+});
+
+test('coding answers request the full coding output budget on every tier', async () => {
+  const { createFeatureRunner } = require('../src/feature-runner');
+  const { createConversationMemory } = require('../src/conversation-memory');
+  const { OUTPUT_TOKEN_LIMITS } = require('../src/llm');
+  for (const smart of [false, true]) {
+    const requests = [];
+    const runner = createFeatureRunner({
+      state: { busy: false }, transcript: [], send() {}, recordEvent() {},
+      store: { getSettings: () => ({ provider: 'test', smart }) },
+      conversationMemory: createConversationMemory(),
+      captureScreenshot: async () => 'img', getDisplayId: () => 1, getScreenPermission: () => 'granted',
+      getResourceIndex: () => null, cancelPendingLiveAnswer() {}, clearLastAutoAnswer() {},
+      createLLM: () => ({ ready: true, model: 'm', stream: async (options) => { requests.push(options); return 'answer'; } }),
+      MODES: { leetcode: { needsScreen: false, userBubble: 'code', build: () => 'solve', buildSystem: () => 's' } }
+    });
+    await runner.runFeature('leetcode', '');
+    assert.equal(requests[0].maxTokens, OUTPUT_TOKEN_LIMITS.coding);
+  }
+  assert.equal(OUTPUT_TOKEN_LIMITS.coding, 16384);
+});

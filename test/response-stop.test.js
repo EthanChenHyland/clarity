@@ -2,25 +2,25 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { abortable } = require('../src/abortable');
-const { createStreamTokenBatcher } = require('../src/stream-token-batcher');
+const { createFeatureRunner } = require('../src/feature-runner');
+const { createConversationMemory } = require('../src/conversation-memory');
 function harness(needsScreen = false) {
   const events = [], streams = [];
   let resolveScreen;
-  const context = vm.createContext({
-    AbortController, abortable, createStreamTokenBatcher, setTimeout, clearTimeout,
-    state: { busy: false }, liveAnswerTimer: null, STREAM_INACTIVITY_MS: 25000,
+  const state = { busy: false };
+  const memory = createConversationMemory();
+  const runner = createFeatureRunner({
+    state, conversationMemory: memory,
+    getDisplayId: () => null, getScreenPermission: () => 'granted', getResourceIndex: () => null,
+    cancelPendingLiveAnswer() {}, clearLastAutoAnswer() {},
     MODES: { ask: { needsScreen, userBubble: null, build: () => 'question' } },
     store: { getSettings: () => ({ provider: 'test' }) },
     createLLM: () => ({ ready: true, stream: options => { streams.push(options); return new Promise(() => {}); } }),
-    transcript: [], detectCategory: () => null, buildInterviewContext: () => '',
-    resourceContextIndex: null, appendResourceContext: (system) => system,
+    transcript: [],
     send: (channel, data) => events.push({ channel, data }), recordEvent: () => {},
-    isMac: true, systemPreferences: { getMediaAccessStatus: () => 'granted' }, win: null,
     captureScreenshot: () => new Promise(resolve => { resolveScreen = resolve; })
   });
-  const source = fs.readFileSync(require.resolve('../main.js'), 'utf8');
-  vm.runInContext(source.slice(source.indexOf('// -------- feature runner'), source.indexOf('// -------- IPC --------')), context);
+  const context = { ...runner, state };
   return { context, events, streams, resolveScreen: () => resolveScreen('image') };
 }
 test('Stop aborts a noncooperative provider, drops late tokens and permits another response', async () => {

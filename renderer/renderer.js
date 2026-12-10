@@ -28,6 +28,7 @@
   // ---- state -------------------------------------------------------------
   let settings = null;
   let whisperOverview = null;
+  let whisperRefreshId = 0;
   let busy = false;
   let aiEl = null;       // current streaming <div class="ai-text">
   let caretEl = null;
@@ -67,6 +68,7 @@
     messages.innerHTML = '';
     messages.classList.remove('start-state');
     aiEl = null; caretEl = null; activeResponseGroup = null;
+    responseCount = 0;
     if (streamScrollFrame) cancelAnimationFrame(streamScrollFrame);
     streamScrollFrame = null;
   }
@@ -125,10 +127,10 @@
     if (!aiEl) return;
     const raw = aiEl.dataset.raw || '';
     aiEl.innerHTML = renderMarkdown(raw);
-    aiEl = null; caretEl = null;
-  }
     delete aiEl.markdownUpdate;
     delete aiEl.blockEnds;
+    aiEl = null; caretEl = null;
+  }
 
   let busyFailsafe = null;
   function setBusy(v) {
@@ -477,9 +479,14 @@
   historyClearConfirmBtn?.addEventListener('click', async () => {
     historyClearConfirmBtn.disabled = true;
     try {
+      // Stop a streaming answer first; its stop reaches main before the clear,
+      // so no stray tokens land after the thread is emptied.
+      if (busy) clarity.stopResponse();
       await clarity.clearTranscript();
       if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
       clearTranscriptSidebar();
+      // Main has forgotten these answers too, so the visible thread goes with them.
+      showStartMessage();
       closeHistoryClearConfirm();
       showHistoryClearStatus('Current conversation history cleared');
     } catch (error) {
@@ -1218,7 +1225,7 @@
     const fast = m.fast || 'fast model';
     const smart = m.smart || 'smart model';
     const btn = document.getElementById('smart-toggle');
-    if (btn) btn.title = 'Fast: ' + fast + ' · Smart: ' + smart + ' (higher quality, ~2× slower)';
+    if (btn) btn.title = 'Fast: ' + fast + ' · Smart: ' + smart;
   }
 
   // ---- microphone permission banner --------------------------------------
@@ -1354,6 +1361,20 @@
     $('#custom-endpoint-settings').classList.toggle('hidden', settings.provider !== 'custom');
   }
 
+  function rememberModelFields() {
+    settings.models[settings.provider] = {
+      ...settings.models[settings.provider],
+      fast: $('#model-fast').value.trim(),
+      smart: $('#model-smart').value.trim()
+    };
+  }
+
+  function fillModelFields() {
+    const models = settings.models[settings.provider] || {};
+    $('#model-fast').value = models.fast || '';
+    $('#model-smart').value = models.smart || '';
+  }
+
   function fillSettings() {
     // Keys tab
     document.querySelectorAll('#provider-seg button').forEach((b) => b.classList.toggle('on', b.dataset.provider === settings.provider));
@@ -1361,6 +1382,7 @@
     $('#key-anthropic').value = settings.apiKeys.anthropic || '';
     $('#key-gemini').value = settings.apiKeys.gemini || '';
     $('#key-deepgram').value = settings.apiKeys.deepgram || '';
+    $('#key-openrouter').value = settings.apiKeys.openrouter || '';
     $('#key-custom').value = settings.apiKeys.custom || '';
     $('#base-url').value = settings.baseUrl || '';
     updateCustomProviderFields();
@@ -1370,8 +1392,7 @@
     document.querySelectorAll('#minimax-region-seg button').forEach((b) => b.classList.toggle('on', b.dataset.region === (settings.minimaxRegion || 'global_en')));
     $('#key-azure').value = settings.apiKeys.azure || '';
     $('#azure-endpoint').value = settings.azureEndpoint || '';
-    const m = settings.models[settings.provider] || { fast: '', smart: '' };
-    $('#model-fast').value = m.fast; $('#model-smart').value = m.smart;
+    fillModelFields();
     fillAppLinkCallers();
     $('#s-status').textContent = statusText();
     // Transcription tab
@@ -1393,6 +1414,7 @@
     $('#why-company').value = settings.whyCompany || '';
     $('#why-leaving').value = settings.whyLeaving || '';
     $('#work-style').value = settings.workStyle || '';
+    $('#live-low-reasoning').checked = !!settings.liveLowReasoning;
     $('#live-answer-toggle').checked = !!settings.liveAnswerSuggestions;
     // Style tab
     $('#ai-rules').value = settings.aiRules || '';
@@ -1516,7 +1538,8 @@
         resourceRepositories: resourceRepositoryValues(),
         githubToken: $('#github-token').value.trim()
       };
-      settings = await clarity.settingsSet(patch);
+      // Refresh only saves repository fields. Keep the rest of the open form in memory.
+      await clarity.settingsSet(patch);
       renderResourceStatus(await clarity.resourcesRefresh());
     } catch (error) {
       renderResourceStatus({ error: error.message });
@@ -1528,7 +1551,7 @@
 
   function statusText() {
     const k = settings.apiKeys;
-    const labels = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', deepgram: 'Deepgram', custom: 'Custom', ollama: 'Ollama', groq: 'Groq', minimax: 'MiniMax', azure: 'Azure AI Foundry' };
+    const labels = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', deepgram: 'Deepgram', openrouter: 'OpenRouter', custom: 'Custom', ollama: 'Ollama', groq: 'Groq', minimax: 'MiniMax', azure: 'Azure AI Foundry' };
     const has = Object.keys(labels).filter((p) => k[p]).map((p) => labels[p]);
     // 'auto' walks the same fallback chain src/stt.js builds; an explicit choice
     // is reported as-is so the status line matches what will actually be used.
@@ -1545,11 +1568,11 @@
   }
 
   document.querySelectorAll('#provider-seg button').forEach((b) => b.addEventListener('click', () => {
+    rememberModelFields();
     settings.provider = b.dataset.provider;
     document.querySelectorAll('#provider-seg button').forEach((x) => x.classList.toggle('on', x === b));
     updateCustomProviderFields();
-    const m = settings.models[settings.provider] || { fast: '', smart: '' };
-    $('#model-fast').value = m.fast; $('#model-smart').value = m.smart;
+    fillModelFields();
     $('#s-status').textContent = statusText();
     updateSmartTooltip();
   }));
@@ -1602,10 +1625,12 @@
   }
 
   async function refreshWhisperModels() {
-    const status = $('#whisper-status');
+    const requestId = ++whisperRefreshId;
+    const status = $('#whisper-catalog-status');
     try {
-      const previousSelection = $('#whisper-model').value || settings.localWhisper?.modelId || 'small.en';
-      whisperOverview = await clarity.whisperModels();
+      const overview = await clarity.whisperModels();
+      if (requestId !== whisperRefreshId) return;
+      whisperOverview = overview;
       const runtimeBadge = $('#whisper-runtime-status');
       runtimeBadge.classList.toggle('ready', whisperOverview.runtime.available);
       runtimeBadge.classList.toggle('error', !whisperOverview.runtime.available);
@@ -1615,6 +1640,7 @@
       runtimeBadge.title = whisperOverview.runtime.message || '';
 
       const select = $('#whisper-model');
+      const previousSelection = select.value || settings.localWhisper?.modelId || 'small.en';
       select.innerHTML = '';
       for (const model of whisperOverview.models) {
         const option = document.createElement('option');
@@ -1631,7 +1657,7 @@
         : whisperOverview.runtime.message;
       renderWhisperModelState();
     } catch (error) {
-      status.textContent = `Could not load local model information: ${error.message}`;
+      if (requestId === whisperRefreshId) status.textContent = `Could not load local model information: ${error.message}`;
     }
   }
 
@@ -1712,6 +1738,7 @@
     settings.apiKeys.anthropic = $('#key-anthropic').value.trim();
     settings.apiKeys.gemini = $('#key-gemini').value.trim();
     settings.apiKeys.deepgram = $('#key-deepgram').value.trim();
+    settings.apiKeys.openrouter = $('#key-openrouter').value.trim();
     settings.apiKeys.custom = $('#key-custom').value.trim();
     settings.baseUrl = $('#base-url').value.trim();
     settings.apiKeys.ollama = $('#key-ollama').value.trim();
@@ -1719,9 +1746,7 @@
     settings.apiKeys.minimax = $('#key-minimax').value.trim();
     settings.apiKeys.azure = $('#key-azure').value.trim();
     settings.azureEndpoint = $('#azure-endpoint').value.trim();
-    if (!settings.models[settings.provider]) settings.models[settings.provider] = {};
-    settings.models[settings.provider].fast = $('#model-fast').value.trim();
-    settings.models[settings.provider].smart = $('#model-smart').value.trim();
+    rememberModelFields();
     // Transcription
     if (!settings.localWhisper) settings.localWhisper = {};
     settings.localWhisper.modelId = $('#whisper-model').value || settings.localWhisper.modelId || 'small.en';
@@ -1738,6 +1763,7 @@
     settings.whyCompany = $('#why-company').value.trim();
     settings.whyLeaving = $('#why-leaving').value.trim();
     settings.workStyle = $('#work-style').value.trim();
+    settings.liveLowReasoning = $('#live-low-reasoning').checked;
     settings.liveAnswerSuggestions = !!$('#live-answer-toggle').checked;
     // Style tab
     settings.aiRules = $('#ai-rules').value.trim();

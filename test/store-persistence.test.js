@@ -155,3 +155,53 @@ test('Custom defaults populate fresh and legacy empty settings while preserving 
     fs.rmSync(userData, { recursive: true, force: true });
   }
 });
+
+test('legacy OpenRouter Custom profile migrates once, preserving credentials and both model IDs', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clarity-router-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'clarity-data.json');
+  const legacy = { provider: 'custom', baseUrl: 'https://openrouter.ai/api/v1/', apiKeys: { custom: 'fixture' },
+    models: { custom: { fast: 'openai/gpt-6-luna', smart: 'my/smart' } } };
+  fs.writeFileSync(file, JSON.stringify(legacy));
+  const store = loadStore(dir);
+  assert.equal(store.getSettings().provider, 'openrouter');
+  assert.deepEqual(store.getSettings().models.openrouter, legacy.models.custom);
+  assert.equal(store.getSettings().apiKeys.openrouter, 'fixture');
+  assert.equal(store.getSettings().liveLowReasoning, false);
+  store.setSettings({ provider: 'custom', apiKeys: { custom: 'new-key' } });
+  const reopened = loadStore(dir).getSettings();
+  assert.equal(reopened.provider, 'custom');
+  assert.equal(reopened.apiKeys.openrouter, 'fixture');
+  fs.writeFileSync(file, JSON.stringify({ ...legacy, baseUrl: 'https://example.com/v1' }));
+  assert.equal(loadStore(dir).getSettings().provider, 'custom');
+});
+
+test('a legacy OpenRouter migration that cannot be saved still loads settings and retries on the next launch', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clarity-router-ro-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'clarity-data.json');
+  const legacy = { provider: 'custom', baseUrl: 'https://openrouter.ai/api/v1', apiKeys: { custom: 'fixture' },
+    models: { custom: { fast: 'f/fast', smart: 's/smart' } } };
+  fs.writeFileSync(file, JSON.stringify(legacy));
+  const writeFileSync = fs.writeFileSync;
+  const warn = console.warn;
+  const warnings = [];
+  console.warn = message => warnings.push(message);
+  fs.writeFileSync = () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); };
+  let settings;
+  try {
+    const store = loadStore(dir);
+    settings = store.getSettings();
+    assert.equal(store.getSettings(), settings, 'later reads reuse the in-memory settings');
+  } finally {
+    fs.writeFileSync = writeFileSync;
+    console.warn = warn;
+  }
+  assert.equal(settings.provider, 'openrouter');
+  assert.equal(settings.apiKeys.openrouter, 'fixture');
+  assert.deepEqual(settings.models.openrouter, legacy.models.custom);
+  assert.match(warnings.join('\n'), /no space left/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), legacy, 'the original file is untouched');
+  assert.equal(loadStore(dir).getSettings().provider, 'openrouter', 'the migration runs again once saving works');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).provider, 'openrouter');
+});

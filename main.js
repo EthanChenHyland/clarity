@@ -11,18 +11,17 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.clarity.overlay');
 }
 const store = require('./src/store');
-const { abortable } = require('./src/abortable');
+const { fitCoordinate, restoreWindowBounds, positionToSave } = require('./src/window-placement');
 const { nextZoomFactor } = require('./src/ui-zoom');
 const { captureScreenshot } = require('./src/screen');
 const { createSTT, buildVocabPrompt } = require('./src/stt');
 const { parseDocumentFile } = require('./src/resume');
-const { createLLM } = require('./src/llm');
-const { streamWithSmartFallback } = require('./src/live-answer-stream');
+const { createFeatureRunner } = require('./src/feature-runner');
+const { createConversationMemory } = require('./src/conversation-memory');
 const { MODES } = require('./src/prompts');
 const { rms16 } = require('./src/wav');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
-const { buildInterviewContext, detectCategory } = require('./src/interview-context');
 const {
   isLikelyInterviewQuestion,
   collectRecentInterviewerQuestion,
@@ -33,10 +32,9 @@ const {
 const { liveAnswerDelayMs } = require('./src/live-answer-timing');
 const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
 const { createTranscriptArchive } = require('./src/transcript-archive');
-const { ResourceContextIndex, appendResourceContext } = require('./src/resource-context');
+const { ResourceContextIndex } = require('./src/resource-context');
 const { buildDiagnosticSnapshot, formatDiagnosticReport } = require('./src/diagnostics');
 const { planRendererRecovery } = require('./src/renderer-recovery');
-const { createStreamTokenBatcher } = require('./src/stream-token-batcher');
 
 // Electron 44 defaults to CoreAudio Tap, which uses a separate audio-only
 // permission. Keep capture on ScreenCaptureKit so the permission users grant
@@ -94,9 +92,6 @@ const NATIVE_UI_RESTORE_GRACE_MS = 1200;
 const MAIN_WINDOW_LEVEL = 1;
 const PERMISSIONS_WINDOW_LEVEL = 2;
 const SETTINGS_WINDOW_LEVEL = 3;
-const BASE_WINDOW_WIDTH = 700;
-const HISTORY_CANVAS_EXTRA = 430;
-const HISTORY_CANVAS_HALF = Math.round(HISTORY_CANVAS_EXTRA / 2);
 
 // -------- capture / transcript state --------
 const state = { capturing: false, busy: false, transcribing: { you: false, them: false } };
@@ -105,8 +100,6 @@ const buffers = { you: [], them: [] };
 const transcript = []; // { channel, text, ts } — capped at MAX_TRANSCRIPT_TURNS
 const MAX_TRANSCRIPT_TURNS = 200; // ~30–40 minutes of conversation at normal pace
 const FLUSH_MS = 900;
-const STREAM_INACTIVITY_MS = 25000; // abort a stalled LLM stream so state.busy can't wedge forever
-const LIVE_ANSWER_FAST_FALLBACK_MS = 3000;
 const MIN_BYTES = Math.floor(16000 * 2 * 0.12); // ~0.12s
 const RMS_GATE = 180;
 const MAX_PCM_CHUNK_BYTES = 1024 * 1024;
@@ -225,7 +218,7 @@ function scheduleLiveAnswer(turn) {
   // If the candidate has started talking, do not interrupt them with an answer
   // generated from an earlier fragment of the interviewer's speech.
   if (!turn || turn.channel !== 'them') {
-    if (turn?.channel === 'you' && activeResponseMeta?.autoLiveAnswer) stopResponse();
+    if (turn?.channel === 'you' && featureRunner.activeResponseMeta?.autoLiveAnswer) stopResponse();
     return;
   }
 
@@ -237,7 +230,7 @@ function scheduleLiveAnswerInterim(channel, text) {
   if (channel === 'you') {
     clearTimeout(liveAnswerTimer);
     liveAnswerTimer = null;
-    if (activeResponseMeta?.autoLiveAnswer) stopResponse();
+    if (featureRunner.activeResponseMeta?.autoLiveAnswer) stopResponse();
     return;
   }
   if (channel !== 'them' || !String(text || '').trim()) return;
@@ -254,9 +247,9 @@ function scheduleLiveAnswerQuestion(question, { source = 'final', observedAt = D
   if (!settings.liveAnswerSuggestions || !state.capturing) return;
   if (!isLikelyInterviewQuestion(question)) return;
 
-  if (activeResponseMeta?.autoLiveAnswer) {
-    if (questionsEquivalent(activeResponseMeta.question, question)) return;
-    if (shouldReplaceLiveAnswerQuestion(activeResponseMeta.question, question)) stopResponse();
+  if (featureRunner.activeResponseMeta?.autoLiveAnswer) {
+    if (questionsEquivalent(featureRunner.activeResponseMeta.question, question)) return;
+    if (shouldReplaceLiveAnswerQuestion(featureRunner.activeResponseMeta.question, question)) stopResponse();
     else return;
   }
 
@@ -405,37 +398,8 @@ async function getWhisperOverview() {
 
 // -------- window --------
 function createWindow() {
-  const W = BASE_WINDOW_WIDTH + HISTORY_CANVAS_EXTRA;
-
-  const savedSettings = store.getSettings();
-  let targetDisplay = screen.getPrimaryDisplay();
-  if (savedSettings.windowX !== null && savedSettings.windowY !== null) {
-    targetDisplay = screen.getDisplayNearestPoint({
-      x: Math.round(savedSettings.windowX),
-      y: Math.round(savedSettings.windowY)
-    });
-  }
-  const { workArea } = targetDisplay;
-  const H = Math.min(820, workArea.height);
-  // windowX is stored as the logical x-position of the original 700px Clarity
-  // surface. The actual BrowserWindow permanently includes transparent space
-  // for Conversation History so toggling it never resizes or moves macOS UI.
-  let logicalStartX = Math.round(workArea.x + (workArea.width - BASE_WINDOW_WIDTH) / 2);
-  let startY = workArea.y + 6;
-
-  if (savedSettings.windowX !== null && savedSettings.windowY !== null) {
-    const clampedX = Math.max(workArea.x - BASE_WINDOW_WIDTH + 100, Math.min(savedSettings.windowX, workArea.x + workArea.width - 100));
-    const clampedY = Math.max(workArea.y, Math.min(savedSettings.windowY, workArea.y + workArea.height - 40));
-    logicalStartX = clampedX;
-    startY = clampedY;
-  }
-  const startX = logicalStartX - HISTORY_CANVAS_HALF;
-
   const winOptions = {
-    width: W,
-    height: H,
-    x: startX,
-    y: startY,
+    ...restoreWindowBounds(screen, store.getSettings()),
     frame: false,
     transparent: true,
     hasShadow: false,
@@ -488,10 +452,7 @@ function createWindow() {
     clearTimeout(moveSaveTimer);
     moveSaveTimer = setTimeout(() => {
       if (win && !win.isDestroyed()) {
-        const [x, y] = win.getPosition();
-        // Persist the logical 700px Clarity position so existing saved placements
-        // remain compatible with the permanently wider transparent canvas.
-        store.setSettings({ windowX: x + HISTORY_CANVAS_HALF, windowY: y });
+        store.setSettings(positionToSave(win.getBounds()));
       }
     }, 500);
   });
@@ -508,6 +469,9 @@ function createWindow() {
   });
 
   win.webContents.on('did-finish-load', () => {
+    // A (re)loaded renderer boots to an empty answer thread, so forget the
+    // answers it can no longer show (crash recovery reloads land here too).
+    conversationMemory.reset();
     if (shutdownStarted) return;
     restoreMainWindowAfterRecovery();
     win.showInactive();
@@ -836,181 +800,19 @@ async function setCapturing(active) {
   return false;
 }
 
-// -------- feature runner --------
-let activeResponseController = null;
-let activeResponseMeta = null;
-function stopResponse() {
-  clearTimeout(liveAnswerTimer);
-  liveAnswerTimer = null;
-  activeResponseController?.abort();
-}
-async function runFeature(mode, userText, runOptions = {}) {
-  if (state.busy) return;
-  const def = MODES[mode];
-  if (!def) return;
-  state.busy = true;
-  const streamController = new AbortController();
-  activeResponseController = streamController;
-  activeResponseMeta = runOptions.autoLiveAnswer
-    ? { autoLiveAnswer: true, question: runOptions.question || userText || '', source: runOptions.source || 'final' }
-    : { autoLiveAnswer: false };
-  let streamSettled = false; // drop stray tokens from a stream we've already abandoned
-  let firstTokenAt = 0;
-  let winningModel = null;
-  const tokenBatcher = createStreamTokenBatcher((text) => send('llm:token', { text }));
-  try {
-    const settings = store.getSettings();
-    const llm = createLLM(settings);
-    winningModel = llm.model;
-    const userBubble = def.userBubble !== null
-      ? def.userBubble
-      : (mode === 'ask' ? userText : mode === 'answerThis' ? `"${(userText || '').slice(0, 60)}${userText && userText.length > 60 ? '…' : ''}"` : null);
-    const category = mode !== 'leetcode' ? detectCategory(transcript) : null;
-    send('llm:start', { userBubble, small: !!def.small, category });
-
-    if (!llm.ready) {
-      const message = llm.configurationError || ('Complete the ' + settings.provider + ' provider settings. Model: ' + (llm.model || 'unset') + '.');
-      send('llm:error', { message });
-      return;
-    }
-
-    let imageDataUrl = null;
-    if (def.needsScreen) {
-      const screenPermissionStatus = isMac ? systemPreferences.getMediaAccessStatus('screen') : 'granted';
-      if (isMac && screenPermissionStatus !== 'granted') {
-        const message = 'Screen & System Audio Recording permission is required. Open System Settings → Privacy & Security → Screen & System Audio Recording, add or enable Clarity, then try again.';
-        send('status', { message });
-        send('llm:error', { message });
-        return;
-      }
-      try {
-        const displayId = win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()).id : null;
-        imageDataUrl = await abortable(captureScreenshot(displayId), streamController.signal);
-        if (!imageDataUrl) throw new Error('No screen source was available.');
-      }
-      catch (e) {
-        if (streamController.signal.aborted) throw e;
-        recordEvent({ level: 'error', event: 'screen_capture_failed', msg: e && e.message ? e.message : String(e), frame: 'captureScreenshot', context: { mode } });
-        const message = process.platform === 'darwin'
-          ? 'Screen capture needs permission — grant Screen Recording to Clarity in System Settings.'
-          : process.platform === 'win32'
-            ? 'Screen capture failed. Make sure Clarity is not blocked by Windows privacy or security software, then try again.'
-            : 'Screen capture failed. Check your desktop capture permissions, then try again.';
-        send('status', { message });
-        send('llm:error', { message });
-        return;
-      }
-    }
-
-    const settingsForPrompt = store.getSettings();
-    const contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript);
-    let system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
-    const built = def.build({ transcript, userText: userText || '' });
-    if (mode !== 'leetcode' && resourceContextIndex) {
-      const recentQuestionContext = transcript
-        .filter((turn) => turn.channel === 'them')
-        .slice(-5)
-        .map((turn) => turn.text)
-        .join('\n');
-      const resourceQuery = [userText || '', recentQuestionContext].filter(Boolean).join('\n');
-      const resourceMatches = resourceContextIndex.search(resourceQuery);
-      system = appendResourceContext(system, resourceMatches);
-    }
-
-    // Watchdog: a provider that stalls mid-stream would otherwise hang the await forever,
-    // leaving state.busy = true and wedging every later question until an app restart.
-    let watchdog = null;
-    let deadline = null;
-    let rearm = () => {};
-    const stalled = new Promise((_res, reject) => {
-      deadline = setTimeout(() => reject(new Error('The answer took too long. Try a faster model or a shorter question.')), 180000);
-      rearm = () => {
-        clearTimeout(watchdog);
-        watchdog = setTimeout(() => reject(new Error('the model stopped responding (timed out). Please try again.')), STREAM_INACTIVITY_MS);
-      };
-      rearm();
-    });
-    try {
-      const streamOptions = {
-          system,
-          signal: streamController.signal,
-          turns: [{ role: 'user', text: built }],
-          imageDataUrl,
-          onProgress: () => { if (!streamSettled && !streamController.signal.aborted) rearm(); },
-          onToken: (t) => {
-            if (streamSettled || streamController.signal.aborted) return;
-            rearm();
-            if (!firstTokenAt) {
-              firstTokenAt = Date.now();
-              if (runOptions.autoLiveAnswer) {
-                recordEvent({
-                  level: 'info',
-                  event: 'live_answer_latency',
-                  frame: 'runFeature',
-                  context: {
-                    source: runOptions.source || 'final',
-                    model: winningModel || llm.model,
-                    observedToFirstTokenMs: Math.max(0, firstTokenAt - (Number(runOptions.observedAt) || firstTokenAt)),
-                    triggeredToFirstTokenMs: Math.max(0, firstTokenAt - (Number(runOptions.triggeredAt) || firstTokenAt))
-                  }
-                });
-              }
-            }
-            tokenBatcher.push(t);
-          }
-      };
-      // Coding answers regularly need more than the conversational token budget
-      // once they include a complete implementation plus complexity analysis.
-      if (mode === 'leetcode') streamOptions.maxTokens = settings.smart ? 6500 : 4500;
-      let answerStream;
-      if (runOptions.autoLiveAnswer && !settings.smart) {
-        const smartLLM = createLLM({ ...settings, smart: true });
-        if (smartLLM.ready && smartLLM.model !== llm.model) {
-          answerStream = streamWithSmartFallback({
-            fast: llm,
-            smart: smartLLM,
-            streamOptions,
-            signal: streamController.signal,
-            fallbackDelayMs: LIVE_ANSWER_FAST_FALLBACK_MS,
-            onWinner: (tier, model) => {
-              winningModel = model;
-              recordEvent({
-                level: 'info',
-                event: 'live_answer_model_winner',
-                frame: 'runFeature',
-                context: { tier, model }
-              });
-            }
-          });
-        }
-      }
-      if (!answerStream) answerStream = llm.stream(streamOptions);
-      await Promise.race([abortable(answerStream, streamController.signal), stalled]);
-    } finally {
-      if (streamController.signal.aborted) tokenBatcher.cancel();
-      else tokenBatcher.flush();
-      streamSettled = true;
-      clearTimeout(watchdog);
-      clearTimeout(deadline);
-    }
-    send('llm:done', {});
-  } catch (e) {
-    if (streamController.signal.aborted) {
-      send('llm:done', { stopped: true });
-      return;
-    }
-    recordEvent({ level: 'error', event: 'llm_failed', msg: e && e.message ? e.message : String(e), frame: 'runFeature', context: { mode, provider: store.getSettings().provider } });
-    if (runOptions.autoLiveAnswer && !firstTokenAt) lastAutoAnsweredQuestion = '';
-    send('llm:error', { message: e && e.message ? e.message : String(e) });
-  } finally {
-    tokenBatcher.cancel();
-    streamSettled = true;
-    streamController.abort();
-    if (activeResponseController === streamController) activeResponseController = null;
-    activeResponseMeta = null;
-    state.busy = false;
-  }
-}
+const conversationMemory = createConversationMemory();
+const featureRunner = createFeatureRunner({
+  state, transcript, store, send, recordEvent, conversationMemory, captureScreenshot,
+  getScreenPermission: () => isMac ? systemPreferences.getMediaAccessStatus('screen') : 'granted',
+  getDisplayId: () => win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()).id : null,
+  getResourceIndex: () => resourceContextIndex,
+  cancelPendingLiveAnswer() {
+    clearTimeout(liveAnswerTimer);
+    liveAnswerTimer = null;
+  },
+  clearLastAutoAnswer() { lastAutoAnsweredQuestion = ''; }
+});
+const { runFeature, stopResponse } = featureRunner;
 
 // -------- IPC --------
 ipcMain.handle('settings:get', () => store.getSettings());
@@ -1136,6 +938,9 @@ ipcMain.handle('platform:info', () => ({
 ipcMain.handle('transcript:clear', () => {
   transcript.splice(0, transcript.length);
   lastAutoAnsweredQuestion = '';
+  // "Current conversation history cleared" should also stop earlier answers
+  // from being sent back to the model with the next follow-up.
+  conversationMemory.reset();
   return { ok: true };
 });
 ipcMain.handle('transcript:open-folder', async () => {
@@ -1638,9 +1443,10 @@ function createPermissionsWindow() {
   const W = Math.min(520, workArea.width), H = Math.min(640, workArea.height);
   const parent = win && !win.isDestroyed() ? win : null;
   const parentBounds = parent ? parent.getBounds() : null;
-  const x = parentBounds
+  const centeredX = parentBounds
     ? Math.round(parentBounds.x + (parentBounds.width - W) / 2)
     : Math.round(workArea.x + (workArea.width - W) / 2);
+  const x = fitCoordinate(centeredX, workArea.x, workArea.width, W);
   const centeredY = parentBounds
     ? Math.round(parentBounds.y + (parentBounds.height - H) / 2)
     : Math.round(workArea.y + (workArea.height - H) / 2);

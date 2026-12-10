@@ -146,6 +146,7 @@
           <button data-provider="openai">OpenAI</button>
           <button data-provider="anthropic">Anthropic</button>
           <button data-provider="gemini">Gemini</button>
+          <button data-provider="openrouter">OpenRouter</button>
           <button data-provider="custom">Custom</button>
           <button data-provider="ollama">Ollama</button>
           <button data-provider="groq">Groq</button>
@@ -158,6 +159,7 @@
         <div class="s-field"><span>Anthropic</span><input id="key-anthropic" type="password" placeholder="sk-ant-..." autocomplete="off" /></div>
         <div class="s-field"><span>Gemini</span><input id="key-gemini" type="password" placeholder="AIza..." autocomplete="off" /></div>
         <div class="s-field"><span>Deepgram</span><input id="key-deepgram" type="password" placeholder="dg-..." autocomplete="off" /></div>
+        <div class="s-field"><span>OpenRouter</span><input id="key-openrouter" type="password" autocomplete="off" /></div>
         <div class="s-field"><span>Custom</span><input id="key-custom" type="password" placeholder="optional" autocomplete="off" /></div>
         <div class="s-field"><span>MiniMax</span><input id="key-minimax" type="password" placeholder="MiniMax API key" autocomplete="off" /></div>
 
@@ -258,7 +260,8 @@
           <div class="s-note">Use 0 for whisper.cpp's default. English-only models always use English regardless of the language setting.</div>
         </div>
 
-        <div class="s-status" id="whisper-status"></div>
+        <div class="s-note" id="whisper-catalog-status"></div>
+        <div class="s-status" id="whisper-status" role="status"></div>
       </div>
 
       <!-- Tab: Profile -->
@@ -300,6 +303,8 @@
             <span class="switch-track"><span class="switch-knob"></span></span>
           </label>
         </div>
+
+        <label class="s-field"><span>Use low reasoning effort for automatic OpenAI live answers</span><input id="live-low-reasoning" type="checkbox" /></label>
 
         <div class="prep-flow">
           <div class="prep-flow-step"><span>1</span><strong>Listen</strong><small>Mic + meeting audio</small></div>
