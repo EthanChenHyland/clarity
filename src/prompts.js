@@ -24,7 +24,8 @@ function applyRules(prompt, aiRules, mode) {
 }
 
 const BASE_RULES =
-  'Always respond in clear, natural English. Never switch to Hindi or any other language unless the user explicitly asks for it. ';
+  'Always respond in clear, natural English. Never switch to Hindi or any other language unless the user explicitly asks for it. ' +
+  'Write any math in LaTeX as $...$ inline and $$...$$ for display equations. ';
 
 const MODES = {
 

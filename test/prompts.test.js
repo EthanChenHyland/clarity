@@ -64,3 +64,9 @@ test('leetcode mode never applies AI rules (coding answers stay strict)', () => 
   assert.ok(!withRules.includes(RULES), 'leetcode must not leak user rules into the prompt');
   assert.match(withRules, /competitive programmer/);
 });
+test('modes sharing the base rules ask for dollar-delimited LaTeX math', () => {
+  for (const name of ['assist', 'say', 'ask', 'answerThis']) {
+    const system = MODES[name].buildSystem(null, 'Use a casual tone.');
+    assert.ok(system.includes('$...$') && system.includes('$$...$$'), `${name} should ask for $...$ / $$...$$ math`);
+  }
+});

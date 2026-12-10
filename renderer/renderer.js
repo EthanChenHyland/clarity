@@ -93,22 +93,28 @@
   function appendToken(t) {
     if (!aiEl) startAi(false);
     aiEl.dataset.raw += t;
-    const span = document.createElement('span');
-    span.className = 'w';
-    span.textContent = t;
-    // Guard: caretEl must be a child of aiEl
-    if (caretEl && caretEl.parentNode === aiEl) {
-      aiEl.insertBefore(span, caretEl);
-    } else {
-      aiEl.appendChild(span);
-    }
     if (!markdownTimer) markdownTimer = setTimeout(() => {
       markdownTimer = null;
       if (!aiEl) return;
-      aiEl.innerHTML = renderMarkdown(aiEl.dataset.raw || '');
-      caretEl = document.createElement('span');
-      caretEl.className = 'ai-caret';
-      aiEl.appendChild(caretEl);
+      if (!aiEl.markdownUpdate) {
+        aiEl.markdownUpdate = ClarityMarkdown.createStreamingRenderer();
+        aiEl.blockEnds = [];
+      }
+      const { keep, html } = aiEl.markdownUpdate(aiEl.dataset.raw);
+      if (keep < aiEl.blockEnds.length) {
+        const range = document.createRange();
+        range.selectNodeContents(aiEl);
+        if (keep) range.setStartAfter(aiEl.blockEnds[keep - 1]);
+        range.setEndBefore(caretEl);
+        range.deleteContents();
+        aiEl.blockEnds.length = keep;
+      }
+      for (const block of html) {
+        caretEl.insertAdjacentHTML('beforebegin', block);
+        const end = document.createComment('');
+        aiEl.insertBefore(end, caretEl);
+        aiEl.blockEnds.push(end);
+      }
       scheduleStreamScroll();
     }, 120);
     scheduleStreamScroll();
@@ -121,6 +127,8 @@
     aiEl.innerHTML = renderMarkdown(raw);
     aiEl = null; caretEl = null;
   }
+    delete aiEl.markdownUpdate;
+    delete aiEl.blockEnds;
 
   let busyFailsafe = null;
   function setBusy(v) {
